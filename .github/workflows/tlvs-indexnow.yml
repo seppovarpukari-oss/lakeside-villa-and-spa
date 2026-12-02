@@ -1,0 +1,71 @@
+name: Notify IndexNow about Winter Spa update
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - sitemap.xml
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify published key and notify IndexNow
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.error, urllib.request, xml.etree.ElementTree as ET
+          from pathlib import Path
+          key = "784fcbcf8b2210b9be1ed3482fb8aed2"
+          host = "lakesidevillaandspa.com"
+          key_url = f"https://{host}/{key}.txt"
+          spa_url = f"https://{host}/spa-wellness.html"
+          if Path(f"{key}.txt").read_text(encoding="utf-8").strip() != key:
+              raise SystemExit("IndexNow verification file content mismatch.")
+          published = False
+          for n in range(24):
+              try:
+                  with urllib.request.urlopen(key_url, timeout=15) as response:
+                      valid_key = response.read(150).decode("utf-8").strip() == key
+                  with urllib.request.urlopen(spa_url, timeout=15) as response:
+                      body = response.read(120_000).decode("utf-8")
+                      content_ready = ("Private winter swimming now available" in body
+                                       and "Coming for winter 2026/27" not in body)
+                  if valid_key and content_ready:
+                      published = True
+                      break
+              except (urllib.error.URLError, TimeoutError):
+                  pass
+              time.sleep(10)
+          if not published:
+              raise SystemExit("Live GitHub Pages content/key not yet verified; notification not sent.")
+          root = ET.parse("sitemap.xml").getroot()
+          ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+          changed = []
+          for row in root.findall("s:url", ns):
+              date = row.findtext("s:lastmod", default="", namespaces=ns)
+              if date == "2026-12-02":
+                  loc = row.findtext("s:loc", default="", namespaces=ns)
+                  if not loc.startswith(f"https://{host}/"):
+                      raise SystemExit("Unexpected cross-site URL in changed sitemap.")
+                  changed.append(loc)
+          if len(changed) != 24:
+              raise SystemExit(f"Expected 24 changed URLs, found {len(changed)}.")
+          data = {"host": host, "key": key, "keyLocation": key_url, "urlList": changed}
+          req = urllib.request.Request(
+              "https://api.indexnow.org/indexnow",
+              data=json.dumps(data).encode("utf-8"),
+              headers={"Content-Type": "application/json; charset=utf-8"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  print(f"IndexNow HTTP {response.status}; submitted {len(changed)} updated URLs.")
+          except urllib.error.HTTPError as e:
+              print(f"IndexNow HTTP {e.code}; notification not confirmed.")
+              raise
+          PY
